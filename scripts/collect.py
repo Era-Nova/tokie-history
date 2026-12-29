@@ -114,7 +114,15 @@ def main(argv):
     # A tree equal to a commit keeps that commit's date, so snapshots may be
     # re-created in any order and still describe the right point in time.
     if commit:
+        # %cI keeps the committer's own offset, which sorts wrongly against
+        # other timezones as a string; normalise to UTC so every snapshot is
+        # directly comparable and sorts chronologically.
         date = git("log", "-1", "--format=%cI", commit, cwd=toplevel)
+        date = (
+            datetime.datetime.fromisoformat(date)
+            .astimezone(datetime.timezone.utc)
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+        )
         subject = git("log", "-1", "--format=%s", commit, cwd=toplevel)
     else:
         date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

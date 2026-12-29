@@ -201,6 +201,19 @@ but the commit step fails.
 | `output-dir` | (derived) | directory published to Pages; defaults to `output-path`'s directory |
 | `commit` | `false` | commit the snapshot and page back to the branch |
 | `deploy-pages` | `false` | publish the page with the native GitHub Pages actions |
+| `backfill` | `30` | on a first run, sample past commits so the chart starts with real history |
+
+### Where the history comes from
+
+The chart is derived from git, so the first run does not start from a single
+point. When `history/` is empty, the workflow samples the repository's own
+commits, one per time bucket, working back from `HEAD`. Bucket width adapts to
+the project: hourly for a few days of history, daily or weekly for a longer one,
+so roughly `backfill` points are produced without tuning, and the curve always
+ends at the current commit.
+
+Once snapshots exist, each run only adds the newest one and the backfill step
+does nothing. Set `backfill: 0` to skip it and start from a single point.
 
 ### Outputs
 

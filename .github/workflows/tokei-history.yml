@@ -84,6 +84,14 @@ on:
         required: false
         type: boolean
         default: false
+      backfill:
+        description: |
+          On a first run, how many past commits to sample so the chart spans
+          real history instead of a single point. 0 disables it. Followed by
+          the newest commits, so the curve ends at HEAD.
+        required: false
+        type: number
+        default: 30
     outputs:
       snapshot:
         description: Path of the snapshot written by this run
@@ -244,6 +252,34 @@ jobs:
           else
               git checkout --quiet --detach "${REF}"
           fi
+
+      # An empty history/ means this is the first run: derive the chart from
+      # the commits that already exist instead of starting with a single point
+      # and waiting weeks for a curve to appear.
+      - name: Backfill from history
+        id: backfill
+        shell: bash
+        env:
+          HISTORY: ${{ inputs.history-path }}
+          SCRIPT: ${{ github.workspace }}/.tokie-history/scripts/backfill.py
+          BACKFILL: ${{ inputs.backfill }}
+          TOKEI_ARGS: ${{ inputs.tokei-args }}
+        run: |
+          set -euo pipefail
+          if [ "$BACKFILL" = "0" ]; then
+              echo "::notice::Backfill disabled"
+              exit 0
+          fi
+          existing=$(find "$HISTORY" -name '*.json' 2>/dev/null | wc -l)
+          if [ "$existing" -gt 0 ]; then
+              echo "$existing snapshots already present; only counting HEAD"
+              exit 0
+          fi
+          [ -f "$SCRIPT" ] || { echo "::error::missing $SCRIPT"; exit 1; }
+          echo "no snapshots yet; sampling the last $BACKFILL commits"
+          mkdir -p "$HISTORY"
+          # shellcheck disable=SC2086 # tokei-args is a plain argument list
+          python3 "$SCRIPT" -o "$HISTORY" -n "$BACKFILL" -- $TOKEI_ARGS
 
       - name: Collect snapshot
         id: collect
