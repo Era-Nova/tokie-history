@@ -33,16 +33,16 @@ BUCKETS = [(1 / 24, "hour"), (6 / 24, "6 hours"), (1, "day"), (7, "week"),
            (30, "month"), (91, "quarter")]
 
 
-def git(*args):
-    res = subprocess.run(["git", *args], capture_output=True, text=True)
+def git(*args, cwd=None):
+    res = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip() or f"git {' '.join(args)} failed")
     return res.stdout
 
 
-def commit_times(rev):
+def commit_times(rev, repo):
     """(sha, committer datetime) for each commit, newest first."""
-    out = git("log", "--format=%H %ct", rev, "--")
+    out = git("log", "--format=%H %ct", rev, "--", cwd=repo)
     rows = []
     for line in out.splitlines():
         sha, stamp = line.split()
@@ -99,6 +99,12 @@ def main(argv):
     parser.add_argument("-d", "--days", type=int, default=None,
                         help="only cover this many days back (default: whole history)")
     parser.add_argument("--rev", default="HEAD", help="history to walk (default: HEAD)")
+    parser.add_argument(
+        "--repo",
+        default=os.environ.get("GITHUB_WORKSPACE") or os.getcwd(),
+        help="repository to read history from (default: $GITHUB_WORKSPACE or cwd); "
+             "set explicitly because the scripts usually live in a nested clone",
+    )
     opts = parser.parse_args(own)
 
     if opts.points < 1:
@@ -106,7 +112,7 @@ def main(argv):
         return 1
 
     try:
-        rows = commit_times(opts.rev)
+        rows = commit_times(opts.rev, opts.repo)
     except RuntimeError as err:
         print(f"backfill: {err}", file=sys.stderr)
         return 1
@@ -133,7 +139,7 @@ def main(argv):
         print(f"[{i}/{len(chosen)}] {sha[:7]} {when:%Y-%m-%d}", file=sys.stderr)
         res = subprocess.run(
             [sys.executable, collect, "-o", opts.output, "-r", sha, "--", *tokei_args],
-            capture_output=True, text=True,
+            capture_output=True, text=True, cwd=opts.repo,
         )
         if res.returncode == 0:
             counted += 1

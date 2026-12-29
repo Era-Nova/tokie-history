@@ -137,6 +137,9 @@ jobs:
       - name: Check out the caller's code
         uses: actions/checkout@v7
         with:
+          # Full history: the backfill step walks past commits, and a shallow
+          # clone would leave it with just HEAD.
+          fetch-depth: 0
           # History commits are pushed with an explicit token, so no credentials
           # need to linger in .git/config of the caller checkout.
           persist-credentials: false
@@ -276,10 +279,13 @@ jobs:
               exit 0
           fi
           [ -f "$SCRIPT" ] || { echo "::error::missing $SCRIPT"; exit 1; }
-          echo "no snapshots yet; sampling the last $BACKFILL commits"
+          echo "no snapshots yet; sampling the repository's own commits"
           mkdir -p "$HISTORY"
+          # --repo is required: the scripts sit in a nested clone, where git
+          # would otherwise read that clone's history instead of the caller's.
           # shellcheck disable=SC2086 # tokei-args is a plain argument list
-          python3 "$SCRIPT" -o "$HISTORY" -n "$BACKFILL" -- $TOKEI_ARGS
+          python3 "$SCRIPT" -o "$HISTORY" -n "$BACKFILL" \
+              --repo "$GITHUB_WORKSPACE" -- $TOKEI_ARGS
 
       - name: Collect snapshot
         id: collect
