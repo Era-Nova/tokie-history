@@ -123,6 +123,16 @@ jobs:
       lines: ${{ steps.collect.outputs.lines }}
       counted: ${{ steps.collect.outputs.counted }}
     steps:
+      # Order matters: checking out into the workspace root first, because
+      # actions/checkout deletes everything in the workspace when it targets
+      # the root, which would erase the scripts checked out below it.
+      - name: Check out the caller's code
+        uses: actions/checkout@v7
+        with:
+          # History commits are pushed with an explicit token, so no credentials
+          # need to linger in .git/config of the caller checkout.
+          persist-credentials: false
+
       # A called workflow runs in the caller's repository, so the scripts in
       # this repository are only on disk after an explicit checkout.
       - name: Check out tokie-history (scripts)
@@ -131,13 +141,6 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .tokie-history
-          persist-credentials: false
-
-      - name: Check out the caller's code
-        uses: actions/checkout@v7
-        with:
-          # History commits are pushed with an explicit token, so no credentials
-          # need to linger in .git/config of the caller checkout.
           persist-credentials: false
 
       - uses: actions/setup-python@v7
@@ -252,6 +255,11 @@ jobs:
           TOKEI_ARGS: ${{ inputs.tokei-args }}
         run: |
           set -euo pipefail
+          # Fail loudly if the scripts are missing: python3 itself exits 2 for a
+          # missing file, which would otherwise be mistaken for "nothing to count".
+          for f in "$SCRIPT" "$LINES"; do
+              [ -f "$f" ] || { echo "::error::missing script: $f"; exit 1; }
+          done
           mkdir -p "$HISTORY"
           status=0
           # shellcheck disable=SC2086 # tokei-args is a plain argument list
