@@ -274,18 +274,18 @@ jobs:
               echo "::notice::Backfill disabled"
               exit 0
           fi
-          existing=$(find "$HISTORY" -name '*.json' 2>/dev/null | wc -l)
+          # `find` fails when the directory does not exist. Under `-o pipefail`
+          # that failure propagates through the pipeline and `set -e` aborts the
+          # step before anything runs, which looked like a silent exit 1.
+          existing=0
+          if [ -d "$HISTORY" ]; then
+              existing=$(find "$HISTORY" -name '*.json' | wc -l)
+          fi
           if [ "$existing" -gt 0 ]; then
               echo "$existing snapshots already present; only counting HEAD"
               exit 0
           fi
           [ -f "$SCRIPT" ] || { echo "::error::missing $SCRIPT"; exit 1; }
-          echo "diagnose: pwd=$(pwd)"
-          echo "diagnose: workspace=$WORKSPACE"
-          echo "diagnose: script=$(ls -l "$SCRIPT" 2>&1)"
-          echo "diagnose: python3=$(python3 --version 2>&1)"
-          echo "diagnose: git=$(git -C "$WORKSPACE" rev-parse --short HEAD 2>&1)"
-          echo "diagnose: commits=$(git -C "$WORKSPACE" rev-list --count HEAD 2>&1)"
           echo "no snapshots yet; sampling the repository's own commits"
           mkdir -p "$HISTORY"
           # --repo is required: the scripts sit in a nested clone, where git
@@ -357,6 +357,10 @@ jobs:
           HISTORY: ${{ inputs.history-path }}
         run: |
           set -euo pipefail
+          kept=0
+          if [ -d "$HISTORY" ]; then
+              kept=$(find "$HISTORY" -maxdepth 1 -name '*.json' | wc -l)
+          fi
           {
               echo "### tokei history"
               echo
@@ -366,7 +370,7 @@ jobs:
               echo "| lines of code | ${{ steps.collect.outputs.lines }} |"
               echo "| snapshot | \`$(basename '${{ steps.collect.outputs.snapshot }}')\` |"
               echo "| page | \`${{ steps.render.outputs.page }}\` |"
-              echo "| snapshots kept | $(find "$HISTORY" -name '*.json' | wc -l) |"
+              echo "| snapshots kept | $kept |"
           } > "$GITHUB_STEP_SUMMARY"
 
       - name: Upload page and snapshots
