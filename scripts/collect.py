@@ -70,12 +70,14 @@ def main(argv):
 
     tokei = os.environ.get("TOKEI", "tokei")
     if shutil.which(tokei) is None:
-        sys.exit(f"collect: tokei not found: {tokei}")
+        print(f"collect: tokei not found: {tokei}", file=sys.stderr)
+        return 1
 
     try:
         toplevel = git("rev-parse", "--show-toplevel")
     except (RuntimeError, FileNotFoundError):
-        sys.exit("collect: must be run inside a git repository")
+        print("collect: must be run inside a git repository", file=sys.stderr)
+        return 1
     repo = os.path.basename(toplevel)
 
     tmp = None
@@ -84,7 +86,8 @@ def main(argv):
             try:
                 commit = git("rev-parse", "--verify", "--quiet", f"{opts.ref}^{{commit}}")
             except RuntimeError:
-                sys.exit(f"collect: unknown ref: {opts.ref}")
+                print(f"collect: unknown ref: {opts.ref}", file=sys.stderr)
+                return 1
             tmp = tempfile.mkdtemp(prefix="tokie-history-")
             archive = subprocess.run(
                 ["git", "archive", "--format=tar", commit],
@@ -103,7 +106,10 @@ def main(argv):
 
     total = (data or {}).get("Total") or {}
     if not isinstance(total, dict) or total.get("code", 0) <= 0:
-        sys.exit("collect: no source files counted, nothing to store")
+        # Exit 2 (not the 1 that sys.exit(str) uses) so callers can tell
+        # "nothing to count" from "something went wrong".
+        print("collect: no source files counted, nothing to store", file=sys.stderr)
+        return 2
 
     # A tree equal to a commit keeps that commit's date, so snapshots may be
     # re-created in any order and still describe the right point in time.
@@ -140,7 +146,8 @@ def main(argv):
 
     print(f"collect: wrote {path} ({total['code']} lines of code)", file=sys.stderr)
     print(path)
+    return 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

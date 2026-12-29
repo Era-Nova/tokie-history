@@ -149,13 +149,162 @@ git push
 If the snapshots grow large, put them in a separate branch rather than the
 application history — `generate.py` accepts any directory.
 
+## GitHub Actions
+
+`.github/workflows/tokei-history.yml` is a **reusable workflow**: any repository
+can call it instead of copying these scripts around. Add one file to the
+repository you want to chart:
+
+```yaml
+# .github/workflows/history.yml
+name: history
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  history:
+    permissions:
+      contents: write        # needed by commit: true
+      pages: write           # needed by deploy-pages: true
+      id-token: write        # needed by deploy-pages: true
+    uses: yzqzss/tokie-history/.github/workflows/tokei-history.yml@main
+    with:
+      commit: true           # store history/ and the page back in the repo
+      deploy-pages: true     # publish the page with GitHub Pages
+```
+
+That is the whole integration. The workflow checks out your code, counts it,
+writes `history/<timestamp>.json`, renders `public/index.html`, commits the
+result, and deploys the page. A rerun with no changes commits nothing.
+
+Drop `deploy-pages` (and its two permissions) if you only want the chart stored
+in the repository.
+
+Permissions belong to the *calling* job: a reusable workflow can only narrow
+what it is given, never grant itself more. Passing the workflow a token is what
+lets it push; without `contents: write` it still counts and uploads artifacts,
+but the commit step fails.
+
+### Inputs
+
+| input | default | meaning |
+| --- | --- | --- |
+| `tokei-version` | `15.0.0` | tokei release to use |
+| `python-version` | `3.x` | interpreter for the scripts |
+| `prebuilt` | `true` | download a prebuilt binary instead of building tokei |
+| `ref` | `HEAD` | ref to count; a branch name lets a scheduled run follow that branch |
+| `tokei-args` | | extra arguments for tokei, e.g. `--exclude vendor` |
+| `history-path` | `history` | where snapshots are kept |
+| `output-path` | `public/index.html` | where the page is written |
+| `output-dir` | (derived) | directory published to Pages; defaults to `output-path`'s directory |
+| `commit` | `false` | commit the snapshot and page back to the branch |
+| `deploy-pages` | `false` | publish the page with the native GitHub Pages actions |
+
+### Outputs
+
+| output | meaning |
+| --- | --- |
+| `snapshot` | path of the snapshot written by this run |
+| `page` | path of the generated page |
+| `lines` | total lines of code counted |
+| `counted` | `false` when the tree had no countable files |
+| `page-url` | live URL of the deployed page (empty when not deploying) |
+
+Outputs let a later job do something with the result:
+
+```yaml
+jobs:
+  history:
+    permissions: { contents: write }
+    uses: yzqzss/tokie-history/.github/workflows/tokei-history.yml@main
+    with: { commit: true }
+
+  badge:
+    needs: history
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "This repository has ${{ needs.history.outputs.lines }} lines of code"
+```
+
+### About installing tokei
+
+tokei is not part of the GitHub-hosted runner images, and its own releases have
+shipped no binaries since v12, so the workflow fetches a prebuilt build from
+[QuickInstall](https://github.com/cargo-bins/cargo-quickinstall) (verified
+working for v13–v15 on `linux-x86_64`). No Rust toolchain is needed and the
+download takes about a second; the binary is cached between runs.
+
+If a request cannot be served that way — an unusual platform, or a version with
+no prebuilt build — the workflow builds from source only when `cargo` exists,
+and otherwise fails with a clear message instead of quietly using a different
+version. Set `prebuilt: false` to build from source on purpose.
+
+### Scheduling
+
+A push trigger captures each commit. For a time series on a quiet repository,
+add a schedule to the calling workflow:
+
+```yaml
+on:
+  schedule:
+    - cron: "0 3 * * 1"   # Mondays
+```
+
+Pass `ref: main` in that case: a scheduled run starts from the default branch's
+tip, and naming the branch keeps the counted tree explicit.
+
+### Publishing to GitHub Pages
+
+Set `deploy-pages: true` and grant two permissions in the calling job:
+
+```yaml
+jobs:
+  history:
+    permissions:
+      contents: write   # commit: true
+      pages: write      # deploy-pages: true
+      id-token: write   # deploy-pages: true
+    uses: yzqzss/tokie-history/.github/workflows/tokei-history.yml@main
+    with:
+      commit: true
+      deploy-pages: true
+```
+
+Then, **once**, in the calling repository: *Settings → Pages → Build and
+deployment → Source* must be **GitHub Actions**. Until it is, the deploy step
+fails with a message about Pages not being configured for Actions.
+
+This uses the native Pages flow — `upload-pages-artifact` in the `history` job,
+`deploy-pages` in a separate `deploy` job with the `github-pages` environment.
+The split is deliberate: deploying in the same job as the upload intermittently
+fails with `Found 0 artifact(s)`.
+
+The workflow publishes the directory containing `output-path` (so `public/` by
+default), not the whole repository, so the snapshots in `history/` stay private.
+Override with the `output-dir` input if your layout differs. The deployed URL
+is returned in the `page-url` output.
+
+**Permissions note:** a reusable workflow can only narrow what the caller
+granted, never widen it. In particular `id-token: write` must be granted by the
+calling job; the workflow's own `permissions` block cannot add it.
+
+### Publishing somewhere else
+
+If you would rather not use Pages, leave `deploy-pages` off and use the
+artifacts or outputs instead: `needs.history.outputs.page` is the generated
+file, and the `tokei-history` artifact contains both the page and the snapshots.
+
 ## Layout
 
 ```
-assets/template.html   page skeleton, styles and chart code
-scripts/collect.py     snapshot one tokei run
-scripts/generate.py    snapshots -> index.html
-history/               snapshots (created on first collection)
+assets/template.html              page skeleton, styles and chart code
+scripts/collect.py                snapshot one tokei run
+scripts/generate.py               snapshots -> index.html
+scripts/lines.py                  print the total from a snapshot
+.github/workflows/tokei-history.yml  reusable workflow for other repositories
+history/                          snapshots (created on first collection)
 ```
 
 ## Licence

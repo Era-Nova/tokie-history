@@ -1,0 +1,386 @@
+name: tokei history
+
+# Reusable workflow. In another repository:
+#
+#   jobs:
+#     history:
+#       permissions:
+#         contents: write      # only when commit: true
+#         pages: write         # only when deploy-pages: true
+#         id-token: write      # only when deploy-pages: true
+#       uses: yzqzss/tokie-history/.github/workflows/tokei-history.yml@main
+#       with:
+#         commit: true
+#         deploy-pages: true
+#
+# For Pages, also set Settings -> Pages -> Source to "GitHub Actions" once.
+# See README.md ("GitHub Actions") for the options.
+
+on:
+  workflow_call:
+    inputs:
+      tokei-version:
+        description: tokei crate version to build when tokei is not on PATH
+        required: false
+        type: string
+        default: "15.0.0"
+      python-version:
+        description: Python interpreter for the scripts
+        required: false
+        type: string
+        default: "3.x"
+      prebuilt:
+        description: |
+          Download a prebuilt tokei binary (from QuickInstall, since tokei's
+          own releases have none) instead of compiling it. Roughly a second
+          versus several minutes, and needs no Rust toolchain. Set to false to
+          force a source build, e.g. on a platform without a prebuilt binary.
+        required: false
+        type: boolean
+        default: true
+      ref:
+        description: |
+          Git ref to count. "HEAD" (default) counts whatever the caller
+          checked out; a branch name lets a scheduled run count that branch's
+          tip. Snapshots are always labelled with the commit date of the tree.
+        required: false
+        type: string
+        default: "HEAD"
+      tokei-args:
+        description: Extra render flags for tokei, e.g. "--exclude vendor"
+        required: false
+        type: string
+        default: ""
+      history-path:
+        description: Directory in the caller's checkout holding snapshots
+        required: false
+        type: string
+        default: history
+      output-path:
+        description: Path the generated HTML page is written to
+        required: false
+        type: string
+        default: public/index.html
+      output-dir:
+        description: |
+          Directory published to GitHub Pages when `deploy-pages` is on.
+          Empty (the default) means the directory containing `output-path`,
+          which is almost always what you want.
+        required: false
+        type: string
+        default: ""
+      commit:
+        description: |
+          Commit the snapshot and page back to the caller's branch.
+          Requires `contents: write` in the calling job.
+        required: false
+        type: boolean
+        default: false
+      deploy-pages:
+        description: |
+          Publish the page to GitHub Pages with the native Pages actions.
+          Requires `pages: write` and `id-token: write` in the calling job, and
+          Settings -> Pages -> Source set to "GitHub Actions".
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      snapshot:
+        description: Path of the snapshot written by this run
+        value: ${{ jobs.history.outputs.snapshot }}
+      page:
+        description: Path of the generated HTML page
+        value: ${{ jobs.history.outputs.page }}
+      lines:
+        description: Total lines of code counted
+        value: ${{ jobs.history.outputs.lines }}
+      counted:
+        description: "`true` when the tree had countable source files"
+        value: ${{ jobs.history.outputs.counted }}
+      page-url:
+        description: Live URL of the deployed page (empty when not deploying)
+        value: ${{ jobs.deploy.outputs.page_url }}
+
+# No workflow-level `permissions` here on purpose: a called workflow can only
+# keep or narrow what the caller granted, and declaring `permissions` resets
+# every unlisted scope to `none`. A top-level block would therefore silently
+# strip the `pages: write` / `id-token: write` that Pages needs. Each job asks
+# only for what it uses instead.
+
+concurrency:
+  group: tokei-history-${{ github.repository }}-${{ github.ref }}
+  # Queue pushes rather than cancelling: cancelling would lose the snapshot
+  # of the commit that was being counted.
+  cancel-in-progress: false
+
+jobs:
+  history:
+    name: Count and render
+    runs-on: ubuntu-latest
+    outputs:
+      snapshot: ${{ steps.collect.outputs.snapshot }}
+      page: ${{ steps.render.outputs.page }}
+      lines: ${{ steps.collect.outputs.lines }}
+      counted: ${{ steps.collect.outputs.counted }}
+    steps:
+      # A called workflow runs in the caller's repository, so the scripts in
+      # this repository are only on disk after an explicit checkout.
+      - name: Check out tokie-history (scripts)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .tokie-history
+          persist-credentials: false
+
+      - name: Check out the caller's code
+        uses: actions/checkout@v7
+        with:
+          # History commits are pushed with an explicit token, so no credentials
+          # need to linger in .git/config of the caller checkout.
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      # tokei ships no binaries on its own releases, and the prebuilt route
+      # must not drag in a Rust toolchain. Two sources, in order of preference:
+      #   1. the runner image, if a future image happens to include tokei;
+      #   2. a prebuilt tarball from QuickInstall, a third-party mirror of
+      #      crates.io builds, which covers the linux runner for v13-v15.
+      # A Rust build is only used when the caller explicitly asks for it.
+      - name: Restore tokei
+        id: restore
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/bin/tokei
+          key: tokei-${{ runner.os }}-${{ runner.arch }}-v${{ inputs.tokei-version }}
+
+      - name: Install tokei
+        shell: bash
+        env:
+          VERSION: ${{ inputs.tokei-version }}
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+          PREBUILT: ${{ inputs.prebuilt }}
+          TARGET: x86_64-unknown-linux-gnu
+        run: |
+          set -euo pipefail
+          bin="$HOME/.local/bin/tokei"
+          mkdir -p "$(dirname "$bin")"
+
+          if [ "$HIT" = "true" ] && "$bin" --version >/dev/null 2>&1; then
+              echo "restored $("$bin" --version)"
+              exit 0
+          fi
+
+          if command -v tokei >/dev/null; then
+              echo "using tokei already on PATH: $(tokei --version)"
+              ln -sf "$(command -v tokei)" "$bin"
+              exit 0
+          fi
+
+          # Anything already at that path is stale (a failed cache restore, or
+          # a previous different version); never let it masquerade as success.
+          rm -f "$bin"
+
+          if [ "$PREBUILT" = "true" ]; then
+              url="https://github.com/cargo-bins/cargo-quickinstall/releases/download"
+              url="$url/tokei-${VERSION}/tokei-${VERSION}-${TARGET}.tar.gz"
+              echo "downloading $url"
+              tmp=$(mktemp -d)
+              if curl -fsSL --retry 3 --max-time 120 -o "$tmp/tokei.tar.gz" "$url"; then
+                  tar -xzf "$tmp/tokei.tar.gz" -C "$tmp"
+                  install -m 0755 "$tmp/tokei" "$bin"
+              else
+                  echo "::warning::no prebuilt tokei ${VERSION} for ${TARGET}"
+                  echo "::warning::retrying with a source build"
+              fi
+              rm -rf "$tmp"
+          fi
+
+          if [ ! -x "$bin" ]; then
+              if ! command -v cargo >/dev/null; then
+                  echo "::error::no prebuilt tokei ${VERSION} for ${TARGET} and cargo is not installed"
+                  echo "::error::set 'tokei-version' to one with a prebuilt binary, or run on a runner with Rust"
+                  exit 1
+              fi
+              echo "building tokei ${VERSION} from source"
+              cargo install tokei --version "${VERSION}" --locked --root "$HOME/.local"
+          fi
+
+          # The tarball names its payload `tokei`; verify rather than assume, so
+          # a renamed artifact fails here with a clear message.
+          if [ ! -x "$bin" ]; then
+              found=$(find "$HOME/.local/bin" -maxdepth 1 -type f -name 'tokei*' | head -n1)
+              if [ -n "$found" ]; then
+                  mv "$found" "$bin"
+              else
+                  echo "::error::tokei was not installed to $bin"
+                  exit 1
+              fi
+          fi
+          "$bin" --version
+
+      - name: Select the tree to count
+        shell: bash
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          if [ "$REF" = "HEAD" ]; then
+              echo "counting the checked out commit"
+              exit 0
+          fi
+          git fetch --no-tags --quiet origin "$REF"
+          # Prefer the fetched remote ref, which is the tip of the branch the
+          # scheduled run meant; fall back to whatever the name resolves to.
+          if git rev-parse --verify --quiet "origin/${REF}^{commit}" >/dev/null; then
+              git checkout --quiet --detach "origin/${REF}"
+          else
+              git checkout --quiet --detach "${REF}"
+          fi
+
+      - name: Collect snapshot
+        id: collect
+        shell: bash
+        env:
+          HISTORY: ${{ inputs.history-path }}
+          SCRIPT: ${{ github.workspace }}/.tokie-history/scripts/collect.py
+          LINES: ${{ github.workspace }}/.tokie-history/scripts/lines.py
+          TOKEI_ARGS: ${{ inputs.tokei-args }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HISTORY"
+          status=0
+          # shellcheck disable=SC2086 # tokei-args is a plain argument list
+          out=$(python3 "$SCRIPT" -o "$HISTORY" -r HEAD -- $TOKEI_ARGS) || status=$?
+          case "$status" in
+              0) ;;
+              2)
+                  echo "::notice::No countable source files; keeping the previous page"
+                  echo "counted=false" >> "$GITHUB_OUTPUT"
+                  exit 0
+                  ;;
+              *)
+                  echo "::error::collect.py exited with status $status"
+                  exit "$status"
+                  ;;
+          esac
+          lines=$(python3 "$LINES" "$out")
+          echo "snapshot=$out"  >> "$GITHUB_OUTPUT"
+          echo "lines=$lines"   >> "$GITHUB_OUTPUT"
+          echo "counted=true"   >> "$GITHUB_OUTPUT"
+
+      - name: Render page
+        id: render
+        if: steps.collect.outputs.counted == 'true'
+        shell: bash
+        env:
+          HISTORY: ${{ inputs.history-path }}
+          OUTPUT: ${{ inputs.output-path }}
+          OUTPUT_DIR: ${{ inputs.output-dir }}
+          SCRIPT: ${{ github.workspace }}/.tokie-history/scripts/generate.py
+        run: |
+          set -euo pipefail
+          python3 "$SCRIPT" -o "$OUTPUT" "$HISTORY"
+          echo "page=$OUTPUT" >> "$GITHUB_OUTPUT"
+          # Pages serves a directory; default to the page's own directory.
+          dir="${OUTPUT_DIR:-$(dirname "$OUTPUT")}"
+          if [ ! -d "$dir" ]; then
+              echo "::error::Pages directory '$dir' does not exist"
+              exit 1
+          fi
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Summarise
+        if: steps.collect.outputs.counted == 'true'
+        shell: bash
+        env:
+          HISTORY: ${{ inputs.history-path }}
+        run: |
+          set -euo pipefail
+          {
+              echo "### tokei history"
+              echo
+              echo "| | |"
+              echo "| --- | --- |"
+              echo "| counted commit | \`$(git rev-parse --short HEAD)\` |"
+              echo "| lines of code | ${{ steps.collect.outputs.lines }} |"
+              echo "| snapshot | \`$(basename '${{ steps.collect.outputs.snapshot }}')\` |"
+              echo "| page | \`${{ steps.render.outputs.page }}\` |"
+              echo "| snapshots kept | $(find "$HISTORY" -name '*.json' | wc -l) |"
+          } > "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload page and snapshots
+        if: steps.collect.outputs.counted == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tokei-history
+          path: |
+            ${{ inputs.output-path }}
+            ${{ inputs.history-path }}
+          if-no-files-found: error
+
+      # The Pages artifact must be uploaded in one job and deployed in a later
+      # one: in the same job, deploy-pages can list artifacts before the upload
+      # is visible and fail with "Found 0 artifact(s)".
+      - name: Pack the page for Pages
+        if: steps.collect.outputs.counted == 'true' && inputs.deploy-pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          # upload-pages-artifact takes a directory, but output-path names a
+          # file. Publish the file's directory so Pages serves it as the site
+          # root, and keep the history JSON out of the published artifact.
+          path: ${{ github.workspace }}/${{ steps.render.outputs.dir }}
+
+      - name: Commit back to the calling branch
+        if: steps.collect.outputs.counted == 'true' && inputs.commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HISTORY: ${{ inputs.history-path }}
+          OUTPUT: ${{ inputs.output-path }}
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "$HISTORY" "$OUTPUT"
+          if git diff --cached --quiet; then
+              echo "::notice::Nothing to commit"
+              exit 0
+          fi
+          git commit --quiet -m "history: $(git rev-parse --short HEAD) (${{ steps.collect.outputs.lines }} lines)"
+          # The step checked out a commit, which is detached; push its tree
+          # onto the branch the run belongs to instead of relying on HEAD.
+          branch="${GITHUB_REF_NAME}"
+          case "$GITHUB_REF" in
+              refs/heads/*) ;;
+              refs/tags/*) echo "::warning::Tag builds cannot be committed to"; exit 0 ;;
+              refs/pull/*) echo "::warning::Pull request builds cannot be committed to"; exit 0 ;;
+              *) branch="${GITHUB_REF#refs/heads/}" ;;
+          esac
+          git push --quiet "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+              "HEAD:refs/heads/${branch}"
+
+  # Pages deployments need their own job with the github-pages environment:
+  # that is what turns on OIDC and the deployment URL, and it also guarantees
+  # the artifact from the history job is complete before deploying.
+  deploy:
+    name: Deploy pages
+    needs: history
+    if: inputs.deploy-pages && needs.history.outputs.counted == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
