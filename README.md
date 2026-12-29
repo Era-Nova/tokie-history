@@ -202,18 +202,33 @@ but the commit step fails.
 | `commit` | `false` | commit the snapshot and page back to the branch |
 | `deploy-pages` | `false` | publish the page with the native GitHub Pages actions |
 | `backfill` | `30` | on a first run, sample past commits so the chart starts with real history |
+| `cache-history` | `true` | keep snapshots in the Actions cache instead of committing them |
 
 ### Where the history comes from
 
 The chart is derived from git, so the first run does not start from a single
-point. When `history/` is empty, the workflow samples the repository's own
+point. When no snapshots exist yet, the workflow samples the repository's own
 commits, one per time bucket, working back from `HEAD`. Bucket width adapts to
 the project: hourly for a few days of history, daily or weekly for a longer one,
 so roughly `backfill` points are produced without tuning, and the curve always
 ends at the current commit.
 
-Once snapshots exist, each run only adds the newest one and the backfill step
-does nothing. Set `backfill: 0` to skip it and start from a single point.
+Where the snapshots live is a choice between two inputs:
+
+- **`cache-history: true`** (default) keeps them in the Actions cache. Each run
+  restores the latest history, adds the current commit and saves the result
+  under a new key, so the curve accumulates without adding commits to the
+  repository. Nothing needs `contents: write`. A cache entry is immutable, so
+  the key includes the commit and `restore-keys` picks up the newest entry.
+- **`commit: true`** writes `history/` into the repository instead. Use this if
+  you want the data to be permanent and reviewable; a cache is evicted after
+  seven days without access.
+
+The two can be combined: the cache keeps runs fast, the commit keeps a durable
+copy. With neither, every run starts from scratch and re-samples the same
+commits.
+
+Set `backfill: 0` to skip sampling and start from a single point.
 
 ### Outputs
 

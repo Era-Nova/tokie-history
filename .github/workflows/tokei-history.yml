@@ -92,6 +92,15 @@ on:
         required: false
         type: number
         default: 30
+      cache-history:
+        description: |
+          Keep the snapshots in the Actions cache instead of committing them.
+          Each run restores the latest history and saves the extended one, so
+          the curve accumulates without adding commits. Cache entries expire
+          after seven days of inactivity; then the backfill rebuilds it.
+        required: false
+        type: boolean
+        default: true
     outputs:
       snapshot:
         description: Path of the snapshot written by this run
@@ -170,6 +179,28 @@ jobs:
         with:
           path: ~/.local/bin/tokei
           key: tokei-${{ runner.os }}-${{ runner.arch }}-v${{ inputs.tokei-version }}
+
+      # History accumulates across runs. Each run saves under a key that
+      # includes the commit, and restores the most recent snapshot via the
+      # prefix, because a cache entry is immutable: reusing one key would
+      # store the first result and serve it forever.
+      - name: Restore history
+        if: inputs.cache-history
+        uses: actions/cache@v6
+        with:
+          path: ${{ inputs.history-path }}
+          key: tokei-history-${{ github.repository }}-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            tokei-history-${{ github.repository }}-${{ github.ref_name }}-
+            tokei-history-${{ github.repository }}-
+
+      # A cache entry is only written for paths that exist, so create the
+      # directory even on a first run that ends up counting nothing.
+      - name: Prepare history directory
+        shell: bash
+        env:
+          HISTORY: ${{ inputs.history-path }}
+        run: mkdir -p "$HISTORY"
 
       - name: Install tokei
         shell: bash
